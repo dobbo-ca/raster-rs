@@ -2,7 +2,7 @@
 //! allocates no more than the need it reported, and a refused one allocates (almost) nothing.
 mod common;
 use common::*;
-use raster::{Error, Layout, Limits, Matrix, Range, YCbCrMut, resample, ycbcr};
+use raster::{Error, Limits, Matrix, Range, YCbCrMut, resample, ycbcr};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -183,7 +183,7 @@ fn ycbcr_allocates_nothing() {
         strides: [w, w / 2, w / 2],
         alpha: Some((&mut a[..], w)),
         depth: 10,
-        layout: Layout::Yuv420,
+        layout: raster::Layout::Yuv420,
         matrix: Matrix::Bt709,
         range: Range::Full,
     };
