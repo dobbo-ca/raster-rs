@@ -1,7 +1,9 @@
-//! `bench <n> [threads]` (threads 0 or missing: the default `Limits`): prints name, destination bytes and ns per call for each kernel on a 2550x3300
+//! `bench <n> [threads] [ycbcr]` (threads 0 or missing: the default `Limits`): prints name, destination bytes and ns per call for each kernel on a 2550x3300
 //! page (a letter page at 300 dpi), as `oracle -bench` does for Go. See `tests/parity/bench.sh`.
+//! With `ycbcr` it prints only the Rust-only Y'CbCr rows (`ycbcr420`, `ycbcr444a`, `ycbcr16`),
+//! which have no Go counterpart, so the Go and Rust tables stay paired.
 
-use raster::{Limits, Plane, PlaneMut};
+use raster::{Layout, Limits, Matrix, Plane, Plane16, PlaneMut, Range, YCbCrMut};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -38,6 +40,75 @@ fn rotate_cw(d: &mut PlaneMut, s: &Plane, l: &Limits, c: &AtomicBool) -> Result<
     raster::rotate90(d, s, true, l, c)
 }
 
+/// The Y'CbCr rows: RGB8 to 10-bit 4:2:0, RGBA8 to 10-bit 4:4:4 with alpha, and RGB16 to 10-bit
+/// 4:2:0 (scalar). The destination bytes are the planes written, 2 per sample.
+fn ycbcr_rows(n: u32, lim: &Limits, (w, h): (usize, usize)) {
+    let cancel = AtomicBool::new(false);
+    let rows = [
+        ("ycbcr420", 3, false, Layout::Yuv420, false),
+        ("ycbcr444a", 4, false, Layout::Yuv444, true),
+        ("ycbcr16", 3, true, Layout::Yuv420, false),
+    ];
+    for (name, ch, wide, layout, alpha) in rows {
+        let pix = page(1, w, h, ch);
+        let pix16: Vec<u16> = pix.iter().map(|&b| u16::from(b) * 257).collect();
+        let (cw, chh) = if layout == Layout::Yuv420 {
+            (w.div_ceil(2), h.div_ceil(2))
+        } else {
+            (w, h)
+        };
+        let (mut y, mut cb, mut cr) = (
+            vec![0u16; w * h],
+            vec![0u16; cw * chh],
+            vec![0u16; cw * chh],
+        );
+        let mut a = vec![0u16; if alpha { w * h } else { 0 }];
+        let bytes = 2 * (y.len() + cb.len() + cr.len() + a.len());
+        let src8 = Plane {
+            pix: &pix,
+            w,
+            h,
+            stride: w * ch,
+            channels: ch,
+        };
+        let src16 = Plane16 {
+            pix: &pix16,
+            w,
+            h,
+            stride: w * ch,
+            channels: ch,
+            depth: 16,
+        };
+        let mut dst = YCbCrMut {
+            planes: [&mut y, &mut cb, &mut cr],
+            strides: [w, cw, cw],
+            alpha: if alpha { Some((&mut a[..], w)) } else { None },
+            depth: 10,
+            layout,
+            matrix: Matrix::Bt709,
+            range: Range::Full,
+        };
+        let run = |dst: &mut YCbCrMut| {
+            let r = if wide {
+                raster::ycbcr16(dst, &src16, lim, &cancel)
+            } else {
+                raster::ycbcr(dst, &src8, lim, &cancel)
+            };
+            r.expect("bench call");
+            std::hint::black_box(&dst.planes);
+        };
+        run(&mut dst);
+        let t = Instant::now();
+        for _ in 0..n {
+            run(&mut dst);
+        }
+        println!(
+            "{name}\t{bytes}\t{}",
+            t.elapsed().as_nanos() / u128::from(n)
+        );
+    }
+}
+
 fn main() {
     let n: u32 = std::env::args()
         .nth(1)
@@ -52,6 +123,10 @@ fn main() {
     let mut lim = Limits::default();
     if threads > 0 {
         lim.max_threads = threads;
+    }
+    if std::env::args().nth(3).as_deref() == Some("ycbcr") {
+        ycbcr_rows(n, &lim, (w, h));
+        return;
     }
     let cancel = AtomicBool::new(false);
     #[allow(clippy::type_complexity)]

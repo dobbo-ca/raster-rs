@@ -18,6 +18,24 @@ SDE (`avx512-sde`: the unit tests and the kernel tests of `tests/raster.rs` on `
 | `resample` | separable Catmull-Rom, Q14 taps, i32 accumulation |
 | `luma` | RGB to grey, `(38R+75G+15B+64)>>7` |
 | `rotate90` | quarter turn, clockwise or not |
+| `ycbcr`, `ycbcr16` | RGB(A) to Y'CbCr `u16` planes; Rust only, no Go parity |
+
+`ycbcr` and `ycbcr16` have no Go counterpart, so `tests/ycbcr.rs` holds every output to an f64
+reference (the textbook formula with the decimal Kr and Kb, the 4:2:0 average over the pixels that
+exist) instead: each output is within 0.5 + eps of the exact value, where eps is the bound proved in
+`src/ycbcr.rs` (`1.5 (2^S - 1) 2^(D - 30)`, plus `3 * 2^(D - 30)` for 4:2:0), and equals the exact
+value rounded half up whenever that is not within eps of a tie. It covers every matrix, range,
+output depth (8, 10, 12) and source depth (8, 10, 12, 16) on pseudo-random pixels, all 125 edge
+colours, samples above the source maximum, the 24 widths x heights 1, 2, 3, 5 x RGB and RGBA x
+padding 0 and 3 x all layouts, the alpha rules, every invalid argument (the destination stays
+untouched), the `max_pixels` and `max_output` boundaries and a pre-set cancel flag. The unit tests
+in `src/ycbcr.rs` check the coefficients (no overflow, the error terms, exact grey, black, white
+and alpha values). The SIMD tiers are held to the scalar code by `ycc_matches_scalar` and
+`ycc420_matches_scalar` in `src/simd/mod.rs` (every Y'CbCr weight set, random, 0xff and 0 data,
+offsets and sizes), by `tests/ycbcr.rs` running in CI on the detected tier, with `RASTER_SIMD=avx2`
+and with `RASTER_SIMD=scalar`, and by the `ycbcr` fuzz target. The thread counts give the same planes
+(`src/lib.rs`, `tests/ycbcr.rs`), a cancel mid-call keeps Y and the first Cb row
+(`ycbcr_cancel_mid_call`), and `tests/alloc.rs` checks that `ycbcr` allocates nothing at one thread.
 
 
 `tests/raster.rs` ports `raster_test.go`: exactness against the formulas at 24 widths and with row

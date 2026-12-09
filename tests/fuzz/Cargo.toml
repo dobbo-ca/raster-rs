@@ -48,3 +48,10 @@ path = "fuzz_targets/resample.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ycbcr"
+path = "fuzz_targets/ycbcr.rs"
+test = false
+doc = false
+bench = false

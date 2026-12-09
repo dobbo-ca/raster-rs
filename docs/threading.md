@@ -4,6 +4,9 @@ Every kernel splits its destination rows into bands, one per thread:
 
 - `scale2to1` and `luma`: bands of whole destination rows.
 - `rotate90`: bands of whole 16-row tile bands of the destination, so tiles are never cut.
+- `ycbcr`, `ycbcr16`: one pass per output plane (Y, then Cb, Cr, then alpha), each a split of that
+  plane's rows (pairs of source rows for 4:2:0 chroma). The source is read once per plane; a
+  single fused pass would need a splitter over several slices.
 - `resample`: the horizontal pass over rows of the intermediate plane, the vertical pass over
   rows of the destination; the vertical bands need an accumulator row each (see `max_alloc` in limits.md).
 

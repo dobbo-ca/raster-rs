@@ -1,6 +1,7 @@
 //! SIMD tiers: AVX-512 and AVX2 on x86_64, NEON on aarch64, each beside the scalar reference in
-//! `scale`, `luma`, `rotate` and `resample`. AVX2 and NEON have the grey 2:1 box and RGB to luma
-//! (the two kernels Go has assembly for); AVX-512 adds the RGB 2:1 box, the 16x16 rotate tile
+//! `scale`, `luma`, `rotate`, `resample` and `ycbcr`. AVX2 and NEON have the grey 2:1 box and RGB to
+//! luma (the two kernels Go has assembly for); AVX2 also has the two 8-bit RGB(A) to Y'CbCr kernels
+//! (which the AVX-512 tier reuses); AVX-512 adds the RGB 2:1 box, the 16x16 rotate tile
 //! (grey) and the vertical resample pass. The tier is detected once, best first; `RASTER_SIMD=scalar`
 //! forces scalar and `RASTER_SIMD=avx2` caps x86_64 at AVX2; `RASTER_SIMD=avx512` requires the
 //! AVX-512 tier and panics on a CPU without it (for CI under an emulator). Any other value
@@ -18,6 +19,7 @@ mod avx512;
 #[allow(unsafe_code)]
 mod neon;
 
+use crate::ycbcr::Coef;
 use std::sync::OnceLock;
 
 /// `(dst, r0, r1) -> outputs done`: a 2:1 box row.
@@ -26,6 +28,10 @@ type BoxRow = fn(&mut [u8], &[u8], &[u8]) -> usize;
 type TileFn = fn(&mut [u8], usize, &[u8], usize, bool) -> bool;
 /// `(out, mid, mrow, first, ws) -> outputs done`: one vertical resample row.
 type VertRow = fn(&mut [u8], &[u8], usize, usize, &[i16]) -> usize;
+/// `(dst, src, channels, coef) -> outputs done`: one row of one Y'CbCr or alpha plane.
+type YccRow = fn(&mut [u16], &[u8], usize, &Coef) -> usize;
+/// `(dst, row0, row1, channels, coef) -> outputs done`: one row of 4:2:0 chroma.
+type Ycc420Row = fn(&mut [u16], &[u8], &[u8], usize, &Coef) -> usize;
 
 /// The kernels of one tier. Each does a whole number of lanes from the start of the row and
 /// returns how many outputs it completed (see the field docs for `box_rgb`'s 2-byte spill and
@@ -48,6 +54,16 @@ pub(crate) struct Kernels {
     /// `(out, mid, mrow, first, ws)`: the vertical resample pass of one row. `out[x]` is
     /// `clamp8(ONE/2 + sum_k ws[k] * mid[(first + k) * mrow + x])`; returns how many `x` it did.
     pub vert: Option<VertRow>,
+    /// `(dst, src, channels, coef)`: RGB (3) or RGBA (4) 8-bit pixels to `dst.len()` Y'CbCr or
+    /// alpha samples (one plane, the weights in `coef`). Whole 16-pixel steps; a step of RGB
+    /// reads 4 bytes past its 48, so it returns `(channels * dst.len() - spill) / (16 *
+    /// channels) * 16` with `spill` 16 - 4 * channels (0 for any other channel count).
+    pub ycc: Option<YccRow>,
+    /// `(dst, row0, row1, channels, coef)`: 4:2:0 chroma, `dst.len()` samples from two source
+    /// rows of at least `2 * dst.len()` pixels each. Whole steps of 16 outputs (32 pixels per
+    /// row); it returns `16 * min(dst.len() / 16, (len - spill) / (32 * channels))` with `len`
+    /// the shorter row's bytes. It never sees an odd last column: the scalar row does it.
+    pub ycc420: Option<Ycc420Row>,
 }
 
 /// The best tier this host has, or AVX2 at most if `cap_avx2`.
@@ -116,8 +132,8 @@ fn avx512_kernels() -> Option<Kernels> {
 
 /// The tier the kernels dispatch to on this host: "avx512", "avx2", "neon" or "generic"
 /// (scalar). `RASTER_SIMD=scalar` or `avx2` lowers it; `RASTER_SIMD=avx512` panics unless the
-/// host has AVX-512. A tier may lack a kernel (AVX2 and NEON
-/// have only the grey `scale2to1` and `luma`); that kernel then runs the scalar code.
+/// host has AVX-512. A tier may lack a kernel (AVX2 and NEON have only the grey `scale2to1` and
+/// `luma`, and AVX2 the 8-bit `ycbcr`); that kernel then runs the scalar code.
 ///
 /// It takes no `Limits`: it allocates nothing and spawns no thread.
 ///
@@ -131,6 +147,7 @@ pub fn tier() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ycbcr::{self, Matrix, Range};
     use crate::{luma, scale};
 
     fn xorshift(state: &mut u64) -> u8 {
@@ -283,6 +300,96 @@ mod tests {
                         luma::row(&mut want, &src[..3 * done]);
                         assert_eq!(got[..done], want[..], "{} off {off} w {w}", k.name);
                         assert!(got[done..].iter().all(|&x| x == 0), "{} wrote past", k.name);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The weights of Y, Cb, Cr and alpha for every matrix, range and output depth, at source
+    /// depth 8.
+    fn coef_set() -> Vec<ycbcr::Coef> {
+        let mut v = Vec::new();
+        for m in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020Ncl] {
+            for r in [Range::Full, Range::Limited] {
+                for d in [8, 10, 12] {
+                    v.extend(ycbcr::coefs(m, r, d, 8));
+                }
+            }
+        }
+        v
+    }
+
+    /// Outputs `ycc` does: whole 16-pixel steps; RGB spills 4 bytes past the last.
+    fn ycc_lanes(ch: usize, n: usize) -> usize {
+        (ch * n).saturating_sub(16 - 4 * ch) / (16 * ch) * 16
+    }
+
+    #[test]
+    fn ycc_matches_scalar() {
+        let coefs = coef_set();
+        for k in tiers() {
+            let Some(f) = k.ycc else { continue };
+            for ch in [3usize, 4] {
+                for (seed, fill) in [(41, None), (42, Some(0xff)), (43, Some(0))] {
+                    let a = data(seed, 4 * 200 + 8, fill);
+                    for c in &coefs {
+                        for off in 0..4 {
+                            for &w in SIZES {
+                                let src = &a[off..off + ch * w];
+                                let mut got = vec![0u16; w];
+                                let done = f(&mut got, src, ch, c);
+                                assert_eq!(done, ycc_lanes(ch, w), "{} ch {ch} w {w}", k.name);
+                                let mut want = vec![0u16; done];
+                                ycbcr::row_full(&mut want, &src[..ch * done], ch, c);
+                                assert_eq!(got[..done], want[..], "{} ch {ch} w {w}", k.name);
+                                assert!(
+                                    got[done..].iter().all(|&x| x == 0),
+                                    "{} wrote past",
+                                    k.name
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Outputs `ycc420` does for `w`-pixel rows: whole steps of 16 outputs from 32 pixels.
+    fn ycc420_lanes(ch: usize, w: usize) -> usize {
+        ((ch * w).saturating_sub(16 - 4 * ch) / (32 * ch)).min(w.div_ceil(2) / 16) * 16
+    }
+
+    #[test]
+    fn ycc420_matches_scalar() {
+        let coefs = coef_set();
+        for k in tiers() {
+            let Some(f) = k.ycc420 else { continue };
+            for ch in [3usize, 4] {
+                for (seed, fill) in [(51, None), (52, Some(0xff)), (53, Some(0))] {
+                    let (a, b) = (
+                        data(seed, 4 * 200 + 8, fill),
+                        data(seed + 9, 4 * 200 + 8, fill),
+                    );
+                    for c in &coefs {
+                        for off in 0..4 {
+                            for &w in SIZES {
+                                let (r0, r1) = (&a[off..off + ch * w], &b[off..off + ch * w]);
+                                let m = w.div_ceil(2);
+                                let mut got = vec![0u16; m];
+                                let done = f(&mut got, r0, r1, ch, c);
+                                assert_eq!(done, ycc420_lanes(ch, w), "{} ch {ch} w {w}", k.name);
+                                let mut want = vec![0u16; done];
+                                ycbcr::row_sub(&mut want, 0, (r0, r1), (w, ch), c);
+                                assert_eq!(got[..done], want[..], "{} ch {ch} w {w}", k.name);
+                                assert!(
+                                    got[done..].iter().all(|&x| x == 0),
+                                    "{} wrote past",
+                                    k.name
+                                );
+                            }
+                        }
                     }
                 }
             }

@@ -2,7 +2,7 @@
 //! allocates no more than the need it reported, and a refused one allocates (almost) nothing.
 mod common;
 use common::*;
-use raster::{Error, Limits, resample};
+use raster::{Error, Limits, Matrix, Range, YCbCrMut, resample, ycbcr};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -163,4 +163,34 @@ fn resample_wide_rows_stay_within_max_alloc() {
             );
         }
     }
+}
+
+/// `ycbcr` allocates nothing at one thread, as its documentation says: all four planes (4:2:0
+/// with alpha) are the caller's.
+#[test]
+fn ycbcr_allocates_nothing() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (w, h) = (600, 400);
+    let src = plane(1, w, h, 4, 0);
+    let (mut y, mut cb, mut cr, mut a) = (
+        vec![0u16; w * h],
+        vec![0u16; (w / 2) * (h / 2)],
+        vec![0u16; (w / 2) * (h / 2)],
+        vec![0u16; w * h],
+    );
+    let mut dst = YCbCrMut {
+        planes: [&mut y, &mut cb, &mut cr],
+        strides: [w, w / 2, w / 2],
+        alpha: Some((&mut a[..], w)),
+        depth: 10,
+        layout: raster::Layout::Yuv420,
+        matrix: Matrix::Bt709,
+        range: Range::Full,
+    };
+    let l = lim(1 << 28, 1);
+    // The first call detects the SIMD tier (reads the environment) before anything is measured.
+    ycbcr(&mut dst, &src.plane(), &l, &NO_CANCEL).unwrap();
+    let (r, used) = peak_live(|| ycbcr(&mut dst, &src.plane(), &l, &NO_CANCEL));
+    r.unwrap();
+    assert!(used < 1024, "ycbcr allocated {used} bytes");
 }

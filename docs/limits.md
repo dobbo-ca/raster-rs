@@ -26,6 +26,15 @@ Every function takes a `Limits` and a cancel flag; there is no unlimited call.
   `Resampler::resample` of the same shape allocates nothing at `max_threads` 1, if its `max_alloc` is
   no tighter and its `max_threads` no lower than in the call that built the buffers (else it trims them and
   allocates again).
+- `ycbcr` and `ycbcr16` (Rust only) count `max_pixels` as `w * h` of the source, and `max_output`
+  as 2 bytes per sample of every plane written (Y, Cb and Cr for 4:4:4 or 4:2:0, Y alone for
+  Mono, plus alpha if asked), each as columns times rows without row padding, in `u64` with
+  saturating arithmetic (a saturated count is `Error::OutputLimit`). They allocate nothing, so
+  `max_alloc` is never returned. The checks (geometry of the source and of every plane, then the
+  pixel limit, then the output limit) all run before anything is written. The flag is checked
+  before every output row of each plane's pass (a pair of source rows for 4:2:0 chroma), and the
+  planes are written one after the other (Y, Cb, Cr, alpha), so after `Error::Cancelled` Y can be
+  complete while Cb is partial and Cr untouched.
 - `max_threads: 1` runs everything on the calling thread, spawns nothing and never touches a
   pool (0 is treated as 1). Above 1, each kernel splits its rows into bands of at least about
   32 us of work each (32K pixels, or about 500K pixels on the SIMD luma, grey `scale2to1`

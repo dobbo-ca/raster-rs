@@ -78,3 +78,15 @@ above are the later run. The runner's numbers vary by 20-30% from run to run.
 Before the AVX-512 tier, default threads / 1 thread, Rust ms:
 luma 0.100 / 0.452, resample 4.988 / 21.751, rotate 2.832 / 11.172, scale-gray 0.043 / 0.115,
 scale-rgb 0.476 / 2.013 (the `resample-rgb` and `rotate-rgb` rows were added later).
+
+## Y'CbCr
+
+`ycbcr` and `ycbcr16` have no Go counterpart, so they are not in the Go and Rust table (`bench.sh`
+fails if a kernel is on one side only). `examples/bench.rs` takes a third argument, `bench <n>
+<threads> ycbcr`, which prints only the Rust-only rows `ycbcr420` (8-bit RGB to 10-bit 4:2:0),
+`ycbcr444a` (8-bit RGBA to 10-bit 4:4:4 plus alpha) and `ycbcr16` (16-bit RGB to 10-bit 4:2:0, which
+is scalar). `bench.sh` runs them in the same rounds and prints a third table, "Y'CbCr (Rust only)":
+ms at the default threads, at 1 thread and at 1 thread with `RASTER_SIMD=scalar`, and the last two
+as a ratio. A ratio below 1 on the 8-bit rows is the evidence that the AVX2 kernel pays; `ycbcr16`
+stays near 1 (scalar both times). No numbers are recorded here yet: they come from the first
+`bench.yml` run with these kernels.
