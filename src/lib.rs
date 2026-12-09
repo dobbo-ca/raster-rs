@@ -1,8 +1,10 @@
 //! 8-bit grey and RGB raster kernels: exact 2:1 scale, separable Catmull-Rom resample, RGB to
-//! luma and quarter-turn rotation.
+//! luma and quarter-turn rotation, and RGB(A) to Y'CbCr planes for a video encoder.
 //!
-//! Output is bit-identical to raster-go. Every entry point takes [`Limits`] and a cancel flag.
-//! Kernels write only into caller-allocated [`PlaneMut`]s; only [`resample`] allocates, and a
+//! Output is bit-identical to raster-go, except [`ycbcr()`] and [`ycbcr16`], which are Rust only.
+//! Every entry point takes [`Limits`] and a cancel flag.
+//! Kernels write only into caller-allocated [`PlaneMut`]s (or the `u16` planes of a
+//! [`YCbCrMut`]); only [`resample`] allocates, and a
 //! [`Resampler`] keeps those buffers between calls (see "Reusing a `Resampler`" in
 //! `docs/performance.md`).
 //!
@@ -10,6 +12,16 @@
 //! bit-exact with the scalar code. `RASTER_SIMD=scalar` forces scalar, `RASTER_SIMD=avx2` caps
 //! x86_64 at AVX2, `RASTER_SIMD=avx512` panics on a CPU without AVX-512 (for CI under an
 //! emulator).
+//!
+//! # Functions
+//!
+//! | Function | What |
+//! |---|---|
+//! | [`scale2to1`] | exact 2:1 box, `(a+b+c+d+2)>>2` |
+//! | [`resample`] | separable Catmull-Rom, Q14 taps, i32 accumulation |
+//! | [`luma`] | RGB to grey, `(38R+75G+15B+64)>>7` |
+//! | [`rotate90`] | quarter turn, clockwise or not |
+//! | [`ycbcr()`], [`ycbcr16`] | RGB(A) to Y'CbCr `u16` planes (4:4:4, 4:2:0 or Y), BT.601, BT.709 or BT.2020, full or limited range, 8, 10 or 12 bits; Rust only |
 //!
 //! # Resource limits
 //!
@@ -85,6 +97,7 @@ mod resample;
 mod rotate;
 mod scale;
 mod simd;
+mod ycbcr;
 
 pub use error::Error;
 pub use limits::Limits;
@@ -94,6 +107,7 @@ pub use resample::Resampler;
 #[doc(hidden)]
 pub use simd::force_scalar;
 pub use simd::tier;
+pub use ycbcr::{Layout, Matrix, Plane16, Range, YCbCrMut, ycbcr, ycbcr16};
 
 use limits::{Budget, Ctx};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,8 +151,8 @@ pub(crate) fn cancelled(cancel: &AtomicBool) -> Result<(), Error> {
     }
 }
 
-/// An 8-bit interleaved raster: `channels` is 1 (grey) or 3 (RGB), and row `y` starts at
-/// `pix[y * stride]`.
+/// An 8-bit interleaved raster: `channels` is 1 (grey) or 3 (RGB), or 4 (RGBA, for [`ycbcr()`]
+/// only), and row `y` starts at `pix[y * stride]`.
 #[derive(Debug, Clone, Copy)]
 pub struct Plane<'a> {
     pub pix: &'a [u8],
@@ -197,6 +211,12 @@ impl Dims {
         if self.w == 0 || self.h == 0 || (self.channels != 1 && self.channels != 3) {
             return Err(Error::Invalid("bad width, height or channels"));
         }
+        self.fits()
+    }
+
+    /// The geometry of `validate` without the channel check: stride, size and buffer length.
+    /// `w` and `h` must be above 0.
+    fn fits(self) -> Result<(), Error> {
         let row = self
             .w
             .checked_mul(self.channels)
@@ -716,6 +736,137 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// A `u16` plane of `cols` by `rows` with 3 spare samples per row and 5 after the last.
+    fn plane16(cols: usize, rows: usize) -> (Vec<u16>, usize) {
+        let stride = cols + 3;
+        (vec![0xEEEE; (rows - 1) * stride + cols + 5], stride)
+    }
+
+    fn le(planes: &[&[u16]]) -> Vec<u8> {
+        planes
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect()
+    }
+
+    /// `ycbcr` (RGBA, with alpha) gives the same planes at every thread count, for 4:4:4 and 4:2:0.
+    #[test]
+    fn ycbcr_same_for_every_thread_count() {
+        let (w, h) = (1200, 900);
+        let cancel = AtomicBool::new(false);
+        let pix = pattern(w * h * 4);
+        let s = Plane {
+            pix: &pix,
+            w,
+            h,
+            stride: w * 4,
+            channels: 4,
+        };
+        for layout in [Layout::Yuv444, Layout::Yuv420] {
+            let (cw, ch) = if layout == Layout::Yuv420 {
+                (w.div_ceil(2), h.div_ceil(2))
+            } else {
+                (w, h)
+            };
+            threads_agree(&format!("ycbcr {layout:?}"), |l, b| {
+                let ((mut y, ys), (mut cb, cbs), (mut cr, crs), (mut a, a_s)) = (
+                    plane16(w, h),
+                    plane16(cw, ch),
+                    plane16(cw, ch),
+                    plane16(w, h),
+                );
+                let mut d = YCbCrMut {
+                    planes: [&mut y, &mut cb, &mut cr],
+                    strides: [ys, cbs, crs],
+                    alpha: Some((&mut a[..], a_s)),
+                    depth: 10,
+                    layout,
+                    matrix: Matrix::Bt709,
+                    range: Range::Limited,
+                };
+                let r = ycbcr::ycbcr_with(&mut d, &s, l, &cancel, b);
+                (r, le(&[&y[..], &cb[..], &cr[..], &a[..]]))
+            });
+        }
+    }
+
+    /// The same for the 16-bit source, which is scalar.
+    #[test]
+    fn ycbcr16_same_for_every_thread_count() {
+        let (w, h) = (700, 500);
+        let cancel = AtomicBool::new(false);
+        let pix: Vec<u16> = (0..w * h * 3).map(|i| (i * 40503 / 7) as u16).collect();
+        let s = Plane16 {
+            pix: &pix,
+            w,
+            h,
+            stride: w * 3,
+            channels: 3,
+            depth: 16,
+        };
+        threads_agree("ycbcr16", |l, b| {
+            let ((mut y, ys), (mut cb, cbs), (mut cr, crs)) = (
+                plane16(w, h),
+                plane16(w.div_ceil(2), h.div_ceil(2)),
+                plane16(w.div_ceil(2), h.div_ceil(2)),
+            );
+            let mut d = YCbCrMut {
+                planes: [&mut y, &mut cb, &mut cr],
+                strides: [ys, cbs, crs],
+                alpha: None,
+                depth: 12,
+                layout: Layout::Yuv420,
+                matrix: Matrix::Bt2020Ncl,
+                range: Range::Full,
+            };
+            let r = ycbcr::ycbcr16_with(&mut d, &s, l, &cancel, b);
+            (r, le(&[&y[..], &cb[..], &cr[..]]))
+        });
+    }
+
+    /// Passes run Y (h rows), then Cb, then Cr: a cancel at check h + 2 keeps Y and the first Cb
+    /// row and leaves Cr alone.
+    #[test]
+    fn ycbcr_cancel_mid_call() {
+        let (w, h) = (40, 20);
+        let pix = pattern(w * h * 3);
+        let s = Plane {
+            pix: &pix,
+            w,
+            h,
+            stride: w * 3,
+            channels: 3,
+        };
+        let run = |at| {
+            let (mut y, mut cb, mut cr) = (
+                vec![0xEEEEu16; w * h],
+                vec![0xEEEEu16; w * h],
+                vec![0xEEEEu16; w * h],
+            );
+            let mut d = YCbCrMut {
+                planes: [&mut y, &mut cb, &mut cr],
+                strides: [w, w, w],
+                alpha: None,
+                depth: 8,
+                layout: Layout::Yuv444,
+                matrix: Matrix::Bt601,
+                range: Range::Full,
+            };
+            let r = cancel_at(at, || {
+                ycbcr(&mut d, &s, &Limits::default(), &AtomicBool::new(false))
+            });
+            (r, y, cb, cr)
+        };
+        let (r, y0, cb0, _) = run(0);
+        assert_eq!(r, Ok(()));
+        let (r, y, cb, cr) = run(h + 2);
+        assert_eq!(r, Err(Error::Cancelled));
+        assert!(y == y0);
+        assert!(cb[..w] == cb0[..w]);
+        assert!(cb[w..].iter().all(|&v| v == 0xEEEE));
+        assert!(cr.iter().all(|&v| v == 0xEEEE));
     }
 
     /// Resample gives the same bytes at every thread count and `max_alloc`; the ledger peak stays

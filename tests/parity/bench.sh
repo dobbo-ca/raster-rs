@@ -28,13 +28,17 @@ if command -v oracle-v4 >/dev/null 2>&1 && command -v "$bench4" >/dev/null 2>&1;
 # The runners are shared, so one run can be 20-30% off. Go, Rust and Rust 1-thread (and the same
 # three for the v4 builds; the first table adds Rust AVX2 at 1 thread) run in turn, `rounds` times, and each column keeps its fastest round per
 # kernel (the same rule for all of them).
-for f in go rs rs1 rsa gov rsv rsv1; do : >/tmp/$f.all; done
+for f in go rs rs1 rsa gov rsv rsv1 ys ys1 ysc; do : >/tmp/$f.all; done
 i=0
 while [ "$i" -lt "$rounds" ]; do
   oracle -bench "$n" >>/tmp/go.all
   "$bench" "$n" >>/tmp/rs.all
   "$bench" "$n" 1 >>/tmp/rs1.all
   RASTER_SIMD=avx2 "$bench" "$n" 1 >>/tmp/rsa.all
+  # The Rust-only ycbcr rows (no Go counterpart, so no pairing): default threads, 1 thread, 1 thread scalar.
+  "$bench" "$n" 0 ycbcr >>/tmp/ys.all
+  "$bench" "$n" 1 ycbcr >>/tmp/ys1.all
+  RASTER_SIMD=scalar "$bench" "$n" 1 ycbcr >>/tmp/ysc.all
   if [ "$v4" = 1 ]; then
     oracle-v4 -bench "$n" >>/tmp/gov.all
     "$bench4" "$n" >>/tmp/rsv.all
@@ -87,3 +91,16 @@ if [ "$v4" = 1 ]; then
   echo
   table /tmp/gov.tsv /tmp/rsv.tsv /tmp/rsv1.tsv "Go v4" "Rust v4"
 fi
+# The Y'CbCr kernels exist only in Rust: their own table, no Go column and no pairing check. The last
+# column, 1 thread / 1 thread scalar, decides whether the AVX2 kernel pays (below 1: it does; the
+# 16-bit row is scalar in both runs, so it stays near 1).
+fastest /tmp/ys.all >/tmp/ys.tsv
+fastest /tmp/ys1.all >/tmp/ys1.tsv
+fastest /tmp/ysc.all >/tmp/ysc.tsv
+echo
+echo "#### Y'CbCr (Rust only)"
+echo
+echo '| kernel | Rust ms (default threads) | Rust ms (1 thread) | Rust scalar ms (1 thread) | 1 thread / scalar |'
+echo '|---|---|---|---|---|'
+join -t "$tab" /tmp/ys.tsv /tmp/ys1.tsv | join -t "$tab" - /tmp/ysc.tsv |
+  awk -F'\t' '{ printf "| %s | %.3f | %.3f | %.3f | %.2f |\n", $1, $3 / 1e6, $5 / 1e6, $7 / 1e6, $5 / $7 }'

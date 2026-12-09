@@ -2,8 +2,10 @@
 
 Go has assembly for two kernels, and so does this crate on AVX2 and NEON: the grey `scale2to1` and
 `luma`. The AVX-512 tier (x86_64) adds the RGB `scale2to1`, the grey `rotate90` tile and the
-vertical pass of `resample`. Everything else (RGB `rotate90`, the horizontal `resample` pass, the
-tails of every row) is scalar. The scalar reference is always compiled and is the oracle: every tier
+vertical pass of `resample`. AVX2 (and so AVX-512, which reuses them) also has the two 8-bit RGB(A)
+to Y'CbCr kernels of `ycbcr` (a plane at a time, and 4:2:0 chroma), described below. Everything
+else (RGB `rotate90`, the horizontal `resample` pass, the 16-bit source of `ycbcr16`, NEON `ycbcr`,
+the tails of every row) is scalar. The scalar reference is always compiled and is the oracle: every tier
 is bit-exact with it for every input. The tier is detected once (`is_x86_feature_detected!`,
 `is_aarch64_feature_detected!`), best first: AVX-512, then AVX2, on x86_64. `RASTER_SIMD=scalar` forces
 scalar (Go's `RASTERGO_CPU=generic`); `RASTER_SIMD=avx2` caps x86_64 at AVX2 (for the bench's AVX2
@@ -54,6 +56,26 @@ new kernels was written; on AVX2 they are scalar.
   yields only whole `&mut [u8; 64]` chunks, and each result goes through `st512` into one of them, so the array type
   is the proof; the 4 `__m512i` accumulators are register arrays, not memory.
 - No other `unsafe`: the kernels and the index tables (`const fn`) are safe code.
+
+## Y'CbCr kernels (`src/simd/avx2.rs`, `src/ycbcr.rs`)
+
+`ycbcr` is i32 fixed point with shift `30 - depth`; `ycbcr16` is the same scalar code on `u16`
+samples. The per-call coefficients are exact integers, so the library has no floating point, and
+every sum fits i32 (the absolute weights add up to 1, so a plane's `t` is below `2^30 + 2^17`;
+`src/ycbcr.rs` tests the bound for every combination). The AVX2 kernels, `ycc` (one plane: Y, 4:4:4
+chroma or alpha) and `ycc420` (4:2:0 chroma), do 16 outputs per step: VPSHUFB zero-extends one
+channel of 4 pixels per lane to i32, VPMULLD weighs it, the lanes are added, then rounded, shifted
+(`>>` is floor, as Rust's on i32), offset and clamped, and VPACKUSDW with a lane permute stores 16
+`u16`. For 4:2:0 each pixel's `t` is `>> 2` before the sum, VPHADDD adds neighbouring pixels and the
+two rows add, so it equals the scalar `row_sub` bit for bit (integer addition is exact and order
+free). An RGB step reads 4 bytes past its 48 (the last 16-byte load), so the kernel returns whole
+steps only up to that, and the scalar row does the rest including the odd last column; RGBA reads
+exactly 64. u16 input has no kernel (it needs a 3-load blend shuffle; add one if 16-bit PNG traffic
+shows up in the benchmark), NEON has none (`vld3`/`vld4` would make it easy), and AVX-512 uses the
+AVX2 kernels through `pub(super)` fns (the same convention and SAFETY wording as `box_gray`).
+New `unsafe`: one store helper, `st256w(&mut [u16; 16], __m256i)`, whose array type proves the 32
+bytes, and the two dispatch fns `ycc` and `ycc420`, which call the kernel after trimming the slices
+to the steps they do, under a SAFETY comment naming `detect`. The loads reuse `ld128`.
 
 ### Kernels tried and dropped
 

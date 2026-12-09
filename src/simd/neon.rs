@@ -15,6 +15,8 @@ pub(super) fn detect() -> Option<Kernels> {
         box_rgb: None,
         tile: None,
         vert: None,
+        ycc: None,
+        ycc420: None,
     })
 }
 

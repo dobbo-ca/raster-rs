@@ -1,6 +1,7 @@
 //! AVX-512 kernels (F, BW and VBMI; AVX2 for the 256-bit stores): 32 luma pixels, 30 RGB box
 //! samples, one 16x16 grey rotate tile or 64 resample columns per step. The grey box uses the
-//! AVX2 kernel (a 64-wide one was tried and was no faster; docs/safety.md).
+//! AVX2 kernel (a 64-wide one was tried and was no faster; docs/safety.md), and so do the two
+//! 8-bit RGB(A) to Y'CbCr kernels.
 //!
 //! The kernels are safe `target_feature` fns with no `unsafe` in them. `unsafe` is only in the
 //! dispatch fns (`luma`, `box_rgb`, `tile`, `vert`), which call a kernel once `detect`
@@ -24,6 +25,9 @@ pub(super) fn detect() -> Option<Kernels> {
         box_rgb: Some(box_rgb),
         tile: Some(tile),
         vert: Some(vert),
+        // The Y'CbCr kernels are AVX2's (`detect` checked AVX2 too), as the grey box.
+        ycc: Some(super::avx2::ycc),
+        ycc420: Some(super::avx2::ycc420),
     })
 }
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "8-bit grey and RGB raster kernels: exact 2:1 scale, Catmull-Rom resample, luma, quarter-turn rotate. Rust port of dobbo-ca/raster-go."
+description = "8-bit grey and RGB raster kernels: exact 2:1 scale, Catmull-Rom resample, luma, quarter-turn rotate, and RGB(A) to Y'CbCr planes for video encoders. Rust port of dobbo-ca/raster-go (the Y'CbCr kernels are Rust only)."
 publish = false
 
 [features]

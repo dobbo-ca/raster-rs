@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ops, scale2to1, luma, rotate90, resample]
+        target: [ops, scale2to1, luma, rotate90, resample, ycbcr]
         # auto: the best tier the runner has; avx2: RASTER_SIMD=avx2, the AVX2 tier.
         simd: [auto, avx2]
         exclude:
@@ -29,6 +29,9 @@ jobs:
           # AVX2 has no tile or vert kernel: these legs would fuzz only the scalar code.
           - { target: rotate90, simd: avx2 }
           - { target: resample, simd: avx2 }
+          # The AVX-512 tier runs the AVX2 Y'CbCr kernels (as the grey box), so this leg fuzzes
+          # nothing that the auto leg does not.
+          - { target: ycbcr, simd: avx2 }
     timeout-minutes: 60
     env:
       MAX_TOTAL_TIME: ${{ inputs.max_total_time || '600' }}
