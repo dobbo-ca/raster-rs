@@ -8,12 +8,13 @@ description = "8-bit grey and RGB raster kernels: exact 2:1 scale, Catmull-Rom r
 publish = false
 
 [features]
+default = ["rayon"]
 # Test hook for parity/fuzz: fail the Nth cancel check (see docs/parity.md). Not for callers.
 cancel-hook = []
 
 [dependencies]
 # Worker pool: the caller's or the crate's lazy shared one. See the README (Dependencies).
-rayon = "=1.12.0"
+rayon = { version = "=1.12.0", optional = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

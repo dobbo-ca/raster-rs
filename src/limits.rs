@@ -393,6 +393,7 @@ mod tests {
 
     /// A short last row still splits (a strided image), the first band's error comes first, and
     /// the slots come back.
+    #[cfg(feature = "rayon")]
     #[test]
     fn short_last_row_and_errors() {
         let pool = ThreadPool::new(2).unwrap();
@@ -423,6 +424,7 @@ mod tests {
     }
 
     /// Bands start at multiples of `unit` and are no more than `cap`.
+    #[cfg(feature = "rayon")]
     #[test]
     fn unit_and_cap() {
         let pool = ThreadPool::new(4).unwrap();
