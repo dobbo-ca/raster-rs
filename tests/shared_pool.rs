@@ -2,6 +2,8 @@
 //! of its own and work for a second thread. This is its own test binary with one test, so no
 //! other test has built the pool first.
 
+#![cfg(feature = "rayon")]
+
 use raster::{Limits, Plane, PlaneMut, ThreadPool, luma, shared_pool_started};
 use std::sync::atomic::AtomicBool;
 

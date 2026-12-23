@@ -3,7 +3,9 @@
 //! call and not per stage, so a call pays microseconds to hand a task over.
 
 use crate::Error;
-use std::sync::{Arc, OnceLock};
+#[cfg(feature = "rayon")]
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 /// Worker threads that calls share. Create one, keep it, and pass it in
 /// [`Limits::pool`](crate::Limits::pool): each call then runs its parallel stages on these
@@ -11,22 +13,58 @@ use std::sync::{Arc, OnceLock};
 /// uses the shared pool, built on first use with `available_parallelism` threads and never more;
 /// a caller's pool always wins. `Limits::max_threads` still caps the threads one call uses, the
 /// calling thread included. Clones share the threads, which stop when the last clone drops.
+///
+/// Without the `rayon` cargo feature there are no pools: [`ThreadPool::new`] always fails and every
+/// call runs on the calling thread.
 #[derive(Clone, Debug)]
-pub struct ThreadPool(pub(crate) Arc<rayon::ThreadPool>);
+pub struct ThreadPool(
+    #[cfg(feature = "rayon")] pub(crate) Arc<rayon::ThreadPool>,
+    #[cfg(not(feature = "rayon"))] pub(crate) NoPool,
+);
+
+/// Stands in for `rayon::ThreadPool` without the `rayon` feature. It has no values, so the methods
+/// only let `Budget` type-check; none of them can be called.
+#[cfg(not(feature = "rayon"))]
+#[derive(Clone, Debug)]
+pub(crate) enum NoPool {}
+
+#[cfg(not(feature = "rayon"))]
+impl NoPool {
+    pub(crate) fn current_num_threads(&self) -> usize {
+        match *self {}
+    }
+
+    pub(crate) fn in_place_scope(&self, _: impl FnOnce(&NoPool)) {
+        match *self {}
+    }
+
+    pub(crate) fn spawn(&self, _: impl FnOnce(&NoPool) + Send) {
+        match *self {}
+    }
+}
 
 impl ThreadPool {
     /// A pool of `threads` workers (at least 1), started now.
     ///
     /// # Errors
-    /// [`Error::OutOfMemory`] if the operating system will not start the threads. No limit of
-    /// [`Limits`](crate::Limits) applies: the pool is made before any call.
+    /// [`Error::OutOfMemory`] if the operating system will not start the threads, and always
+    /// without the `rayon` feature. No limit of [`Limits`](crate::Limits) applies: the pool is
+    /// made before any call.
     pub fn new(threads: usize) -> Result<ThreadPool, Error> {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.max(1))
-            .thread_name(|i| format!("raster-worker-{i}"))
-            .build()
-            .map(|p| ThreadPool(Arc::new(p)))
-            .map_err(|_| Error::OutOfMemory)
+        #[cfg(feature = "rayon")]
+        {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.max(1))
+                .thread_name(|i| format!("raster-worker-{i}"))
+                .build()
+                .map(|p| ThreadPool(Arc::new(p)))
+                .map_err(|_| Error::OutOfMemory)
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            let _ = threads;
+            Err(Error::OutOfMemory)
+        }
     }
 
     /// How many worker threads the pool has.
@@ -40,9 +78,17 @@ impl ThreadPool {
 }
 
 /// Two handles are equal if they are clones of the same pool.
+#[cfg(feature = "rayon")]
 impl PartialEq for ThreadPool {
     fn eq(&self, other: &ThreadPool) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(not(feature = "rayon"))]
+impl PartialEq for ThreadPool {
+    fn eq(&self, _: &ThreadPool) -> bool {
+        match self.0 {}
     }
 }
 
@@ -73,7 +119,7 @@ pub(crate) fn available_parallelism() -> usize {
 /// The pool one call runs on: the caller's, else (with `max_threads` above 1) the shared one.
 /// `None` runs the call on its own thread.
 pub(crate) fn pool_for(pool: &Option<ThreadPool>, max_threads: usize) -> Option<ThreadPool> {
-    if max_threads <= 1 {
+    if max_threads <= 1 || cfg!(not(feature = "rayon")) {
         return None;
     }
     if let Some(p) = pool {

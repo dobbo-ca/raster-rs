@@ -33,6 +33,14 @@ jobs:
           # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
           # could read it, and the export takes about two minutes.
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=raster-rs-test' || '' }}
+      # The build without the default `rayon` feature, on the runner's rustup (rust-toolchain.toml).
+      - name: No default features (no rayon)
+        run: |
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+          cargo test --locked --no-default-features
+          tree=$(cargo tree --locked -e normal --no-default-features)
+          echo "$tree"
+          if grep -q rayon <<< "$tree"; then exit 1; fi
 
   # The AVX-512 kernels under Intel SDE, which emulates a Sapphire Rapids CPU (-spr): a hosted
   # runner can lack AVX-512 (VBMI), and then `test` runs only the AVX2 kernels. The unit tests hold
