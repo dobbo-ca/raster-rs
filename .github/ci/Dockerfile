@@ -23,6 +23,9 @@ COPY . .
 # the touch of the sources before every cargo RUN covers a mount that another branch wrote earlier:
 # otherwise a cached artifact newer than the copied files counts as fresh and cargo builds stale code.
 FROM src AS ci
+# No crate joins the build without a line in ci/allowed-crates.txt.
+RUN --mount=type=cache,id=raster-target,sharing=locked,target=/src/target \
+    sh ci/check-deps.sh
 RUN --mount=type=cache,id=raster-target,sharing=locked,target=/src/target \
     cargo fmt --check
 RUN --mount=type=cache,id=raster-target,sharing=locked,target=/src/target \
