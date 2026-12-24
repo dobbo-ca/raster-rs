@@ -105,15 +105,13 @@ let mut rs = Resampler::default();
 ## PGO and BOLT
 
 Profile-guided optimisation and BOLT apply to the final binary, so the consumer does them (the
-program that links this crate); the library does not change. `pgo.yml` (dispatch only, no secrets)
-measures how much they gain on the bench example: it builds the example with `cargo-pgo`, trains it
-on its own 2550x3300 page (`bench 40 1` and `bench 40 0`, so the single-threaded and the threaded
-paths are in the PGO profile; the BOLT profile is trained on `bench 40 1` only, so the "PGO + BOLT"
-build is tuned for the single-threaded path), then times the default, the PGO and the PGO plus BOLT binaries with
-`tests/parity/bench.sh` and prints the tables in the job summary. BOLT is optional there: if the
-package is not available the job reports PGO only.
+program that links this crate); the library does not change. A measurement of how much they gain on
+the bench example built it with `cargo-pgo`, trained it on its own 2550x3300 page (`bench 40 1` and
+`bench 40 0`, so the single-threaded and the threaded paths were in the PGO profile; the BOLT profile
+was trained on `bench 40 1` only, so the "PGO + BOLT" build was tuned for the single-threaded path),
+then timed the default, the PGO and the PGO plus BOLT binaries with `tests/parity/bench.sh`.
 
-Rust ms per call (lower is better), a `pgo.yml` run before the AVX-512 tier, on a Ryzen 7
+Rust ms per call (lower is better), a run before the AVX-512 tier, on a Ryzen 7
 9800X3D; the change is against the default build:
 
 | kernel | default (1 thread) | PGO | PGO + BOLT | default (default threads) | PGO | PGO + BOLT |
