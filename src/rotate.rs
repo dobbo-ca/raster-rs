@@ -68,8 +68,14 @@ pub(crate) fn quarter(
                             } else {
                                 (x, sw - 1 - y)
                             };
-                            band[(y - ys) * dst_stride + x * ch..][..ch]
-                                .copy_from_slice(&src[sy * src_stride + sx * ch..][..ch]);
+                            let d = &mut band[(y - ys) * dst_stride + x * ch..];
+                            let s = &src[sy * src_stride + sx * ch..];
+                            // `ch` is 1 or 3: constant lengths are moves, not a `memcpy` call.
+                            if ch == 1 {
+                                d[0] = s[0];
+                            } else {
+                                d[..3].copy_from_slice(&s[..3]);
+                            }
                         }
                     }
                 }
