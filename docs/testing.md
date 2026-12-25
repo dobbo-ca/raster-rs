@@ -1,13 +1,13 @@
 # Testing
 
 Status: scalar, SIMD, threaded, with enforced resource limits, Go parity, fuzzing and a benchmark.
-CI runs fmt, clippy (x86_64 and aarch64), the tests on the detected tier, with `RASTER_SIMD=avx2`
+CI starts from a `/ci` comment on the PR (`pr.yml`, status `ci`). It runs fmt, clippy (x86_64 and aarch64), the tests on the detected tier, with `RASTER_SIMD=avx2`
 and with `RASTER_SIMD=scalar`, the x86-64-v4 release tests, an aarch64 release build (`test` job), the
 tests on a native arm64 runner (`arm64` job: NEON, then scalar), and the Go oracle against
 `examples/oracle.rs` on the same inputs, four times: default threads, scalar tier, one thread, AVX2
 tier (`parity` job; see `docs/parity.md`). The real-file quality check (`docs/quality.md`, run by
-hand) compares seven outputs per tile with Go. `fuzz.yml` runs the fuzz targets weekly, and `bench.yml` the Go and Rust
-benchmark side by side.
+hand) compares seven outputs per tile with Go. `fuzz.yml` runs the fuzz targets weekly, and `bench.yml` (run by hand) the Go
+and Rust benchmark side by side.
 SIMD tiers in CI: scalar, AVX2 (x86_64) and NEON (aarch64) natively; the AVX-512 kernels under Intel
 SDE (`avx512-sde`: the unit tests and the kernel tests of `tests/raster.rs` on `-spr` with
 `RASTER_SIMD=avx512`, which fails on a CPU without AVX-512), and natively when the hosted runner has it.

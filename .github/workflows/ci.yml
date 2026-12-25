@@ -1,7 +1,6 @@
+# PR CI runs from a /ci comment (pr.yml); workflow_dispatch runs it by hand.
 name: ci
 on:
-  pull_request: {}
-  push: { branches: [main] }
   workflow_dispatch: {}
   workflow_call:
     inputs:
@@ -18,8 +17,7 @@ concurrency:
 jobs:
   # The checks run inside .github/ci/Dockerfile with BuildKit on the runner. The layers are saved to
   # the Actions cache (one scope per job).
-  # A pull_request run skips arm64 and parity; /ci, main and workflow_dispatch run every job.
-  # arm64 runs natively on an arm64 runner. avx512-sde (no Docker) runs on every event.
+  # arm64 runs natively on an arm64 runner. avx512-sde does not use Docker.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -40,9 +38,9 @@ jobs:
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=raster-rs-test
-          # Only main and dispatch runs export: a PR's cache is scoped to its ref, so no other PR
-          # could read it, and the export takes about two minutes. A /ci run (inputs.ref) only reads.
-          cache-to: ${{ inputs.ref == '' && github.event_name != 'pull_request' && 'type=gha,mode=max,scope=raster-rs-test' || '' }}
+          # A /ci run (inputs.ref) only reads: the default branch saves the cache (ci-cache.yml,
+          # or a workflow_dispatch run here).
+          cache-to: ${{ inputs.ref == '' && 'type=gha,mode=max,scope=raster-rs-test' || '' }}
       # The build without the default `rayon` feature, on the runner's rustup (rust-toolchain.toml).
       - name: No default features (no rayon)
         run: |
@@ -97,7 +95,6 @@ jobs:
           grep -q 'RASTER_SIMD=avx512, but' "$log"
 
   arm64:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -120,7 +117,6 @@ jobs:
           cache-to: ${{ inputs.ref == '' && 'type=gha,mode=max,scope=raster-rs-arm64' || '' }}
 
   parity:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -139,5 +135,8 @@ jobs:
           target: parity
           push: false
           outputs: type=cacheonly
-          cache-from: type=gha,scope=raster-rs-parity
+          # ci-cache.yml saves the Rust toolchain stage in the test scope only.
+          cache-from: |
+            type=gha,scope=raster-rs-parity
+            type=gha,scope=raster-rs-test
           cache-to: ${{ inputs.ref == '' && 'type=gha,mode=max,scope=raster-rs-parity' || '' }}
