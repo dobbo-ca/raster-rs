@@ -170,7 +170,16 @@ fn finish(t: i32, c: &Coef) -> u16 {
 
 /// The scalar reference: `out.len()` samples from the first `out.len()` pixels of `src`.
 pub(crate) fn row_full<T: Copy + Into<i32>>(out: &mut [u16], src: &[T], ch: usize, c: &Coef) {
-    for (o, px) in out.iter_mut().zip(src.chunks_exact(ch)) {
+    // A constant channel count lets the compiler unroll `dot` and vectorize the row.
+    if ch == 3 {
+        row_full_c::<T, 3>(out, src, c);
+    } else {
+        row_full_c::<T, 4>(out, src, c);
+    }
+}
+
+fn row_full_c<T: Copy + Into<i32>, const CH: usize>(out: &mut [u16], src: &[T], c: &Coef) {
+    for (o, px) in out.iter_mut().zip(src.as_chunks::<CH>().0) {
         *o = finish(dot(px, c), c);
     }
 }
@@ -181,17 +190,33 @@ pub(crate) fn row_full<T: Copy + Into<i32>>(out: &mut [u16], src: &[T], ch: usiz
 pub(crate) fn row_sub<T: Copy + Into<i32>>(
     out: &mut [u16],
     first: usize,
-    (r0, r1): (&[T], &[T]),
+    rows: (&[T], &[T]),
     (w, ch): (usize, usize),
     c: &Coef,
 ) {
+    // As `row_full`: the channel count is 3 or 4.
+    if ch == 3 {
+        row_sub_c::<T, 3>(out, first, rows, w, c);
+    } else {
+        row_sub_c::<T, 4>(out, first, rows, w, c);
+    }
+}
+
+fn row_sub_c<T: Copy + Into<i32>, const CH: usize>(
+    out: &mut [u16],
+    first: usize,
+    (r0, r1): (&[T], &[T]),
+    w: usize,
+    c: &Coef,
+) {
+    let (r0, r1) = (&r0.as_chunks::<CH>().0[..w], &r1.as_chunks::<CH>().0[..w]);
     for (j, o) in out.iter_mut().enumerate() {
         let x0 = 2 * (first + j);
         let x1 = (x0 + 1).min(w - 1);
         let mut sum = 0;
         for r in [r0, r1] {
             for x in [x0, x1] {
-                sum += dot(&r[x * ch..][..ch], c) >> 2;
+                sum += dot(&r[x], c) >> 2;
             }
         }
         *o = finish(sum, c);
