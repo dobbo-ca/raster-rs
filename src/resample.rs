@@ -173,6 +173,23 @@ fn clamp8(acc: i32) -> u8 {
     (acc >> 14).clamp(0, 255) as u8
 }
 
+/// The horizontal pass of one row: `out.len() / C` pixels, at most as many as `hx` has. `C` is
+/// the channel count; a constant one and the sliced tap window drop the per-sample bounds checks.
+fn horizontal<const C: usize>(out: &mut [u8], input: &[u8], hx: &Taps) {
+    let taps = hx.w.chunks(hx.stride).zip(&hx.start).zip(&hx.cnt);
+    for (o, ((ws, &start), &cnt)) in out.as_chunks_mut::<C>().0.iter_mut().zip(taps) {
+        let ws = &ws[..cnt as usize];
+        let window = &input[start as usize * C..][..ws.len() * C];
+        let mut acc = [ONE / 2; C];
+        for (&w, px) in ws.iter().zip(window.as_chunks::<C>().0) {
+            for (a, &v) in acc.iter_mut().zip(px) {
+                *a += i32::from(w) * i32::from(v);
+            }
+        }
+        *o = acc.map(clamp8);
+    }
+}
+
 impl Resampler {
     /// What the call needs, given what is kept: the buffers it must grow and the tables it must
     /// rebuild.
@@ -301,16 +318,10 @@ impl Resampler {
                 cancelled(cancel)?;
                 let input = &src[y * src_stride..][..sw * ch];
                 let out = &mut band[(y - y0) * mrow..][..mrow];
-                for x in 0..dw {
-                    let ws = &hx.w[x * hx.stride..][..hx.cnt[x] as usize];
-                    let base = hx.start[x] as usize * ch;
-                    for c in 0..ch {
-                        let mut acc = ONE / 2;
-                        for (k, &w) in ws.iter().enumerate() {
-                            acc += i32::from(w) * i32::from(input[base + k * ch + c]);
-                        }
-                        out[x * ch + c] = clamp8(acc);
-                    }
+                if ch == 1 {
+                    horizontal::<1>(out, input, hx);
+                } else {
+                    horizontal::<3>(out, input, hx);
                 }
             }
             Ok(())
