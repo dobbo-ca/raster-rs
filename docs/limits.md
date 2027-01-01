@@ -36,7 +36,8 @@ Every function takes a `Limits` and a cancel flag; there is no unlimited call.
   planes are written one after the other (Y, Cb, Cr, alpha), so after `Error::Cancelled` Y can be
   complete while Cb is partial and Cr untouched.
 - `max_threads: 1` runs everything on the calling thread, spawns nothing and never touches a
-  pool (0 is treated as 1). Above 1, each kernel splits its rows into bands of at least about
+  pool (0 is treated as 1). A call made on a rayon worker thread (of any pool) also runs on
+  that thread alone (`docs/threading.md`). Above 1, each kernel splits its rows into bands of at least about
   32 us of work each (32K pixels, or about 500K pixels on the SIMD luma, grey `scale2to1`
   and grey AVX-512 `rotate90` tile paths); a smaller image stays on the calling thread. The output is byte for
   byte the same for every `max_threads` and every pool.

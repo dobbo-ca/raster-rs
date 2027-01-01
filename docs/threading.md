@@ -13,3 +13,8 @@ Every kernel splits its destination rows into bands, one per thread:
 A band has at least about 32 us of work (see limits.md), so small images never leave the calling thread and
 never build the shared pool. Bands write disjoint rows, so the output does not depend on how the
 rows are split.
+
+A call made on a rayon worker thread (of any pool: inside a parallel iterator, `scope`, `spawn`
+or `install`) runs on that thread alone, whatever `max_threads` and `pool` say. A worker waiting
+for bands would run other queued jobs of its own pool, nesting calls on one stack until it
+overflows. So one large image processed from inside a rayon job does not split.
