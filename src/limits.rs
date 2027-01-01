@@ -33,6 +33,8 @@ pub struct Limits {
     /// The most OS threads one call uses, the calling thread included. Default
     /// `std::thread::available_parallelism()`, or 1 if that is unknown. 1 (and 0, which is treated
     /// as 1) runs everything on the calling thread: no thread is spawned and no pool is touched.
+    /// A call made on a rayon worker thread (of any pool, from a parallel iterator or
+    /// `install`) also runs on that thread alone.
     /// There is no error for it: the call uses fewer threads. The output of an `Ok` call does
     /// not depend on it. After [`Error::Cancelled`](crate::Error::Cancelled) only rows finished
     /// before the flag was seen are written, and which rows depends on `max_threads`.
@@ -42,7 +44,8 @@ pub struct Limits {
     /// uses the crate's shared pool, built on the first such call that has work for a second
     /// thread, with `available_parallelism` threads and never more. A pool given here always wins
     /// and the shared one is not built for the call. Create one with [`ThreadPool::new`] and keep
-    /// it. There is no error for it.
+    /// it. A call made on a rayon worker thread uses no pool (see `max_threads`). There is no
+    /// error for it.
     pub pool: Option<ThreadPool>,
 }
 
@@ -191,9 +194,16 @@ impl Budget {
     }
 
     /// The pool this call hands work to: the caller's, else (with `max_threads` above 1) the
-    /// shared one, built now if this is the first call in the process that needs it.
+    /// shared one, built now if this is the first call in the process that needs it. `None` on a
+    /// rayon worker thread.
     pub(crate) fn pool(&self) -> Option<&ThreadPool> {
         if self.max_threads <= 1 {
+            return None;
+        }
+        // A rayon worker waiting for a scope runs other jobs of its own pool: more calls would
+        // nest on this stack, so a call made on a worker (of any pool) runs serially.
+        #[cfg(feature = "rayon")]
+        if rayon::current_thread_index().is_some() {
             return None;
         }
         self.pool
