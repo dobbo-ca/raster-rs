@@ -347,13 +347,40 @@ impl Resampler {
             accs.push(a);
         }
         let mid = &mid[..need.mid];
-        let bands = accs.len();
-        // Each band takes a row for the length of its work and puts it back.
-        let rows = Mutex::new(std::mem::take(accs));
-        let rows = &rows;
+        let bands = want.min(accs.len());
         let need_dst = (dh - 1) * dst_stride + mrow;
         // The SIMD tier's vertical pass does whole lanes of a row; the code below finishes it.
         let vk = simd::kernels().and_then(|k| k.vert);
+        let pass = |acc: &mut [i32], band: &mut [u8], y0: usize, y1: usize| -> Result<(), Error> {
+            let acc = &mut acc[..mrow];
+            for y in y0..y1 {
+                cancelled(cancel)?;
+                let ws = &vy.w[y * vy.stride..][..vy.cnt[y] as usize];
+                let first = vy.start[y] as usize;
+                let out = &mut band[(y - y0) * dst_stride..][..mrow];
+                let done = vk.map_or(0, |f| f(out, mid, mrow, first, ws));
+                let acc = &mut acc[done..];
+                acc.fill(ONE / 2);
+                for (k, &w) in ws.iter().enumerate() {
+                    let row = &mid[(first + k) * mrow..][..mrow];
+                    let w32 = i32::from(w);
+                    for (a, &v) in acc.iter_mut().zip(&row[done..]) {
+                        *a += w32 * i32::from(v);
+                    }
+                }
+                for (o, &a) in out[done..].iter_mut().zip(&*acc) {
+                    *o = clamp8(a);
+                }
+            }
+            Ok(())
+        };
+        // One band takes no lock: a std `Mutex` allocates on first use on macOS.
+        if bands <= 1 {
+            return pass(&mut accs[0], &mut dst[..need_dst], 0, dh);
+        }
+        // Each band takes a row for the length of its work and puts it back.
+        let rows = Mutex::new(std::mem::take(accs));
+        let rows = &rows;
         let r = bud.par_rows_with(
             &mut dst[..need_dst],
             (dst_stride, dh, mrow),
@@ -363,29 +390,7 @@ impl Resampler {
                 else {
                     return Err(Error::OutOfMemory);
                 };
-                let r: Result<(), Error> = (|| {
-                    let acc = &mut acc[..mrow];
-                    for y in y0..y1 {
-                        cancelled(cancel)?;
-                        let ws = &vy.w[y * vy.stride..][..vy.cnt[y] as usize];
-                        let first = vy.start[y] as usize;
-                        let out = &mut band[(y - y0) * dst_stride..][..mrow];
-                        let done = vk.map_or(0, |f| f(out, mid, mrow, first, ws));
-                        let acc = &mut acc[done..];
-                        acc.fill(ONE / 2);
-                        for (k, &w) in ws.iter().enumerate() {
-                            let row = &mid[(first + k) * mrow..][..mrow];
-                            let w32 = i32::from(w);
-                            for (a, &v) in acc.iter_mut().zip(&row[done..]) {
-                                *a += w32 * i32::from(v);
-                            }
-                        }
-                        for (o, &a) in out[done..].iter_mut().zip(&*acc) {
-                            *o = clamp8(a);
-                        }
-                    }
-                    Ok(())
-                })();
+                let r = pass(&mut acc, band, y0, y1);
                 rows.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(acc);
